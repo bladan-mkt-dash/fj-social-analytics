@@ -24,8 +24,11 @@ _ROOT = _HERE.parent
 
 TOKEN_PATH = Path.home() / ".config" / "mcp-google-sheets" / "token.json"
 SHEET_TAB = "Monthly Tracker"
-# Column H = January in every tracker layout used here.
-JAN_COL_INDEX = 7  # 0-based within the values grid when reading A:…
+# Column C holds metric labels; Column H = January in every tracker layout.
+LABEL_COL_INDEX = 2  # 0-based within A:…
+JAN_COL_INDEX = 7  # 0-based within A:…
+JAN_COL_OFFSET = JAN_COL_INDEX - LABEL_COL_INDEX  # 0-based within C:S
+GRID_END_ROW = 200
 
 TRACKER_SHEETS: dict[int, str] = {
     2023: "1vwj-ckQauOn22pxlXdt6kh63OVvkFjQeFBqdJ0k2QZg",
@@ -45,6 +48,10 @@ METRIC_COLUMNS = [
 ]
 
 
+class TrackerSchemaError(ValueError):
+    """Raised when an expected Monthly Tracker section or metric label is missing."""
+
+
 @dataclass(frozen=True)
 class PlatformRows:
     """1-based sheet row numbers for Five Journeys organic metrics."""
@@ -58,7 +65,108 @@ class PlatformRows:
     new_followers: int | None = None
 
 
-# Row maps differ by year as the Monthly Tracker evolved.
+@dataclass(frozen=True)
+class PlatformLabelSpec:
+    """Expected section header and Column C metric labels (normalized)."""
+
+    section: str
+    views: tuple[str, ...] | None = None
+    reach: tuple[str, ...] | None = None
+    followers: tuple[str, ...] | None = None
+    interactions: tuple[str, ...] | None = None
+    link_clicks: tuple[str, ...] | None = None
+    visits: tuple[str, ...] | None = None
+    new_followers: tuple[str, ...] | None = None
+
+
+FB_LABEL_SPECS: dict[int, PlatformLabelSpec] = {
+    2023: PlatformLabelSpec(
+        section="Facebook 5 Journeys",
+        views=None,
+        reach=("# of People Reached",),
+        followers=("# of Page Followers",),
+        interactions=("# Content Interactions",),
+        link_clicks=None,
+        visits=("# of 5J FB Page Visits",),
+        new_followers=("# New followers",),
+    ),
+    2024: PlatformLabelSpec(
+        section="Facebook 5 Journeys",
+        views=None,
+        reach=("# of People Reached",),
+        followers=("# of Page Followers",),
+        interactions=("# Content Interactions",),
+        link_clicks=None,
+        visits=("# of 5J FB Page Visits",),
+        new_followers=("# New followers",),
+    ),
+    2025: PlatformLabelSpec(
+        section="Facebook 5 Journeys",
+        views=("# of Views",),
+        reach=("# of People Reached",),
+        followers=("# of Page Followers",),
+        interactions=("# Content Interactions",),
+        link_clicks=("# of Link Clicks",),
+        visits=("# of 5J FB Page Visits",),
+        new_followers=("# New followers",),
+    ),
+    2026: PlatformLabelSpec(
+        section="Facebook 5 Journeys",
+        views=("Total # of Views",),
+        reach=("Total # of Viewers",),
+        followers=("Total # of Facebook Followers",),
+        interactions=("Total # of Interactions",),
+        link_clicks=("Total # of Link Clicks",),
+        visits=("Total # of Visits",),
+        new_followers=("Total # of New Followers",),
+    ),
+}
+
+IG_LABEL_SPECS: dict[int, PlatformLabelSpec] = {
+    2023: PlatformLabelSpec(
+        section="Instagram 5 Journeys",
+        views=("# of impressions/Views",),
+        reach=("# Reach",),
+        followers=("# of Followers",),
+        interactions=("# Content Interactions",),
+        link_clicks=None,
+        visits=("# of Profile Visits",),
+        new_followers=("# Growth in followers",),
+    ),
+    2024: PlatformLabelSpec(
+        section="Instagram 5 Journeys",
+        views=("# of impressions",),
+        reach=("# Reach",),
+        followers=("# of Followers",),
+        interactions=("# Content Interactions",),
+        link_clicks=None,
+        visits=("# of Profile Visits",),
+        new_followers=("# Growth in followers",),
+    ),
+    2025: PlatformLabelSpec(
+        section="Instagram 5 Journeys",
+        views=("# of views",),
+        reach=("# Reach",),
+        followers=("# of Followers",),
+        interactions=("# Content Interactions",),
+        link_clicks=("# Link Clicks",),
+        visits=("# of Profile Visits",),
+        new_followers=("# Growth in followers",),
+    ),
+    2026: PlatformLabelSpec(
+        section="Instagram 5 Journeys",
+        views=("Total # of Views",),
+        reach=("Total # of Reach",),
+        followers=("Total # of Instagram Followers",),
+        interactions=("Total # of Interactions",),
+        link_clicks=("Total # of Link Clicks",),
+        visits=("Total # of Visits",),
+        new_followers=("Total # of New Followers",),
+    ),
+}
+
+
+# Static reference rows (kept for documentation/offline inspection; live reads resolve by label).
 FB_ROWS: dict[int, PlatformRows] = {
     2023: PlatformRows(
         views=None,
@@ -89,12 +197,12 @@ FB_ROWS: dict[int, PlatformRows] = {
     ),
     2026: PlatformRows(
         views=11,
-        reach=12,
-        followers=17,
-        interactions=13,
-        link_clicks=14,
-        visits=15,
-        new_followers=16,
+        reach=14,
+        followers=27,
+        interactions=17,
+        link_clicks=20,
+        visits=23,
+        new_followers=26,
     ),
 }
 IG_ROWS: dict[int, PlatformRows] = {
@@ -126,13 +234,13 @@ IG_ROWS: dict[int, PlatformRows] = {
         new_followers=32,
     ),
     2026: PlatformRows(
-        views=35,
-        reach=36,
-        followers=41,
-        interactions=37,
-        link_clicks=38,
-        visits=39,
-        new_followers=40,
+        views=55,
+        reach=58,
+        followers=71,
+        interactions=61,
+        link_clicks=64,
+        visits=67,
+        new_followers=70,
     ),
 }
 
@@ -173,12 +281,114 @@ def _months_from_cells(
     return out
 
 
+_SECTION_PREFIXES = (
+    "facebook ",
+    "instagram ",
+    "youtube",
+    "twitter",
+    "linkedin",
+    "tiktok",
+    "5j website",
+    "5j blog",
+    "google business profile",
+    "fj e-commerce",
+    "email",
+    "podcast",
+    "boston",
+    "newton",
+    "both locations",
+    "channels & spend",
+)
+
+
+def _norm_label(raw: object) -> str:
+    return re.sub(r"\s+", " ", str(raw or "")).strip()
+
+
+def _is_indented(raw: object) -> bool:
+    text = str(raw or "")
+    return bool(text) and text[0].isspace()
+
+
+def _is_section_header(raw: object) -> bool:
+    text = str(raw or "")
+    if not text or text[0].isspace():
+        return False
+    if "\n" in text:
+        return True
+    return _norm_label(text).casefold().startswith(_SECTION_PREFIXES)
+
+
+def resolve_platform_rows(
+    grid: list[list[object]],
+    *,
+    year: int,
+    platform: str,
+    spec: PlatformLabelSpec,
+) -> PlatformRows:
+    """Resolve 1-based metric row numbers inside a C1:S... grid by section + label."""
+    section_rows: list[int] = []
+    for idx, line in enumerate(grid):
+        raw = line[0] if line else ""
+        if not _is_indented(raw) and _norm_label(raw).casefold() == spec.section.casefold():
+            section_rows.append(idx + 1)
+
+    if not section_rows:
+        raise TrackerSchemaError(
+            f"{year} {platform}: section {spec.section!r} not found in '{SHEET_TAB}' column C"
+        )
+    if len(section_rows) > 1:
+        raise TrackerSchemaError(
+            f"{year} {platform}: section {spec.section!r} matched multiple rows {section_rows}"
+        )
+
+    start_row = section_rows[0] + 1
+    body_rows: list[tuple[int, str, str]] = []
+    for row_num in range(start_row, len(grid) + 1):
+        line = grid[row_num - 1]
+        raw = line[0] if line else ""
+        if _is_section_header(raw):
+            break
+        norm = _norm_label(raw)
+        if norm:
+            body_rows.append((row_num, str(raw or ""), norm))
+
+    resolved: dict[str, int | None] = {}
+    for metric in METRIC_COLUMNS:
+        candidates = getattr(spec, metric)
+        if candidates is None:
+            resolved[metric] = None
+            continue
+        wanted = {_norm_label(c).casefold() for c in candidates}
+        # Never match indented Organic/Paid sub-rows.
+        matches = [
+            row_num
+            for row_num, raw_label, norm_label in body_rows
+            if not _is_indented(raw_label) and norm_label.casefold() in wanted
+        ]
+        if not matches:
+            found_labels = [norm for _, raw, norm in body_rows if not _is_indented(raw)]
+            raise TrackerSchemaError(
+                f"{year} {platform}: missing label for metric {metric!r} "
+                f"(expected one of {list(candidates)!r}) in section {spec.section!r}; "
+                f"found top-level labels: {found_labels}"
+            )
+        if len(matches) > 1:
+            raise TrackerSchemaError(
+                f"{year} {platform}: ambiguous label for metric {metric!r} "
+                f"(expected one of {list(candidates)!r}) matched rows {matches} "
+                f"in section {spec.section!r}"
+            )
+        resolved[metric] = matches[0]
+
+    return PlatformRows(**resolved)
+
+
 def _fetch_year_grid(sheets, spreadsheet_id: str) -> list[list[object]]:
-    """One Sheets read per workbook: Jan–Dec (H–S) for Meta block rows."""
+    """One Sheets read per workbook: labels (C) through Dec (S) for Meta blocks."""
+    col_start = chr(ord("A") + LABEL_COL_INDEX)  # C
     col_end = chr(ord("A") + JAN_COL_INDEX + 11)  # S
-    col_start = chr(ord("A") + JAN_COL_INDEX)  # H
-    # Cover FB + IG Five Journeys rows across all tracker layouts.
-    rng = f"'{SHEET_TAB}'!{col_start}7:{col_end}45"
+    rng = f"'{SHEET_TAB}'!{col_start}1:{col_end}{GRID_END_ROW}"
     return (
         sheets.spreadsheets()
         .values()
@@ -189,11 +399,14 @@ def _fetch_year_grid(sheets, spreadsheet_id: str) -> list[list[object]]:
 
 
 def _row_cells(grid: list[list[object]], row: int) -> list[object]:
-    """Map 1-based sheet row to cells inside the H7:S45 grid."""
-    idx = row - 7
+    """Map 1-based sheet row to Jan–Dec cells inside the C1:S... grid."""
+    idx = row - 1
     if idx < 0 or idx >= len(grid):
         return []
-    return list(grid[idx])
+    line = grid[idx]
+    if len(line) <= JAN_COL_OFFSET:
+        return []
+    return list(line[JAN_COL_OFFSET : JAN_COL_OFFSET + 12])
 
 
 def _load_platform_year(
@@ -239,9 +452,10 @@ def load_meta_organic_trends_from_sheets(
         if not sid:
             continue
         grid = _fetch_year_grid(sheets, sid)
-        fb = FB_ROWS.get(year)
-        ig = IG_ROWS.get(year)
-        if fb:
+        fb_spec = FB_LABEL_SPECS.get(year)
+        ig_spec = IG_LABEL_SPECS.get(year)
+        if fb_spec is not None:
+            fb = resolve_platform_rows(grid, year=year, platform="Facebook", spec=fb_spec)
             rows_out.extend(
                 _load_platform_year(
                     year=year,
@@ -250,7 +464,8 @@ def load_meta_organic_trends_from_sheets(
                     platform="Facebook",
                 )
             )
-        if ig:
+        if ig_spec is not None:
+            ig = resolve_platform_rows(grid, year=year, platform="Instagram", spec=ig_spec)
             rows_out.extend(
                 _load_platform_year(
                     year=year,
@@ -344,6 +559,8 @@ def load_meta_organic_trends(
         warehouse = None
     try:
         sheets = load_meta_organic_trends_from_sheets(years=years)
+    except TrackerSchemaError:
+        raise
     except Exception:
         sheets = pd.DataFrame()
     if warehouse is None:

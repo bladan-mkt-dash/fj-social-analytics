@@ -32,3 +32,10 @@ Do **not** commit:
 - Google Sheets OAuth token at `~/.config/mcp-google-sheets/token.json`
 
 Use `.env.example` as a template for required variable names only.
+
+## Tests
+
+```bash
+pip install pytest
+python -m pytest tests -q
+```
